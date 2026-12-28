@@ -1,36 +1,49 @@
-# FastTrace + FastWait
+# FastTrace
 
-本地分析 Codex 与 Antigravity 的执行记录，并为 fastsh 的非交互命令选择等待时长。两个功能同包发布，可分别使用。Python 3.11 及以上，运行时只用标准库。开发和实测环境为 Windows x64、Python 3.14、fastsh 2.0.3。
+找出 Codex 和 Antigravity 把时间花在哪儿，让长命令早点把控制权交还给 Agent。
 
-## 查看自己的耗时
+**FastTrace** 把工具调用、会话轮询和联网搜索整理成一份可在浏览器打开的耗时报告。**FastWait** 是随包提供的 [fastsh](https://github.com/QwinkleTee/fastsh) MCP 扩展，根据最近几次运行时长，决定这次等多久再转后台。
 
-在存放 `fasttrace.pyz` 的目录运行。使用源码时，把 `python fasttrace.pyz` 换成在项目根目录运行的 `python -m fasttrace`。
+[下载 fasttrace.pyz](https://github.com/nuki019/fasttrace/releases/latest/download/fasttrace.pyz) · [发布记录](https://github.com/nuki019/fasttrace/releases) · [配置 FastWait](#配置-fastwait)
+
+## 生成第一份报告
+
+安装 Python 3.11 或更新版本，下载 `fasttrace.pyz`，在下载目录运行一条命令。
 
 ```console
 python fasttrace.pyz report
-python fasttrace.pyz report --days 7 --now --out week.html --json week.json
-python fasttrace.pyz report --until 2026-12-28 --days 30 --out month.html
 ```
 
-默认分析最近 30 个完整的本地自然日，生成 `fasttrace-report.html`。浏览器打开即可，断网也能查看。结束日期不含当天。`--now` 使用截止现在的滚动窗口。文件已存在时换文件名，或用 `--force` 显式覆盖报告。所有计时在 JSON 里以秒表示，策略参数采用毫秒。若数据库不存在或版本不兼容，会标记可见范围，两边均无可用事件时命令返回非零。
+打开生成的 `fasttrace-report.html`，即可查看最近 30 个完整自然日的数据。报告生成器只依赖 Python 标准库。使用源码时，在仓库根目录将 `python fasttrace.pyz` 换成 `python -m fasttrace`。
 
-| 选项 | 默认读取位置 |
-|---|---|
-| `--codex-dir` | 用户目录下的 `.codex`，读取 `thread_history_1.sqlite` 和可用的 `logs_2.sqlite` |
-| `--ag-dir` | 用户目录下的 `.gemini/antigravity/conversations`，读取 `*.db` |
+| 想知道什么 | 报告怎么看 |
+| --- | --- |
+| 一条很快的命令为什么等了几秒？ | 对比 Codex 记录的调用起止时间与工具计时。能唯一匹配审核事件时，单列审核耗时。 |
+| Agent 反复取到了多少次空结果？ | 查看 fastsh 会话仍在运行且没有新增正文的读取次数。 |
+| 哪些任务适合提前转后台？ | 按命令类型查看 FastWait 历史回放的命中率、过早返回次数和可并行工作的机会。 |
+| 同一轮搜索能快多少？ | 对比实测耗时与两路、三路并发模拟的中位数和 P95。 |
 
-**隐私**　SQLite 以只读模式打开。解析时在内存中按命令特征粗分类，报告只写入聚合时长、日期、工具和类别计数。分析器不联网，不执行历史命令，不保留对话文本或项目路径。报告仍包含工作日和活动强度，按个人数据管理。数据库结构属于本地实现细节，客户端升级后可能需要更新适配器。
-
-## 启用 FastWait
-
-`serve` 是一个可选的 stdio 入口。它启动本机安装的一个 fastsh 子进程并转发 MCP 消息。启动报告或更新 fastsh 不会开启它。
+### 指定时间和输出
 
 ```console
-python fasttrace.pyz serve
-python fasttrace.pyz serve --base-ms 10000 --early-ms 1000 --read-ms 30000
+python fasttrace.pyz report --days 7 --now --out week.html --json week.json
+python fasttrace.pyz report --days 31 --until 2026-02-01 --out january.html
 ```
 
-默认查找 `%LOCALAPPDATA%/fastsh/fastsh.exe`，也支持 `--fastsh` 指定绝对路径。在 MCP 客户端保留原有服务名、环境变量、审批策略和根目录限制，将 fastsh 的启动命令换成 Python 绝对路径，参数依次为归档绝对路径、`serve` 和原本的 `--root` 等受支持选项。示例只展示需要替换的两个字段，请根据本机文件位置调整。
+第一条命令统计截至当前的七天，第二条统计一月整月。`--until` 指定本地时间的结束日期，统计到该日零点为止。重复生成同名报告时加 `--force`。
+
+| 参数 | 默认数据目录 | 使用的文件 |
+| --- | --- | --- |
+| `--codex-dir` | `~/.codex` | `thread_history_1.sqlite`、`logs_2.sqlite` |
+| `--ag-dir` | `~/.gemini/antigravity/conversations` | `*.db` |
+
+## 配置 FastWait
+
+适合测试、构建、数据处理等可以在后台继续运行的任务。比如连续四次跑同一类慢测试，前三次都超过 10 秒，FastWait 就会在第四次等待约 1 秒后返回会话编号。Agent 可以先做其他工作，再用编号取回结果。
+
+### 1. 接入 fastsh
+
+在 MCP 客户端的 fastsh 配置里修改启动命令和参数，保留原有服务名、环境变量和工作目录限制。下面的示例使用 Windows 路径。
 
 ```json
 {
@@ -39,44 +52,63 @@ python fasttrace.pyz serve --base-ms 10000 --early-ms 1000 --read-ms 30000
 }
 ```
 
-先结束或取回未完成任务，随后重新连接服务。切换进程不会迁移 fastsh 会话。回退时恢复原命令和参数。这里使用的是 fastsh 会话能力，客户端原生的 `run_command` 和 `search_web` 不会改变。
+将路径换成本机实际位置。FastWait 默认查找 `%LOCALAPPDATA%/fastsh/fastsh.exe`，也可以用 `--fastsh` 指定绝对路径。取回已有会话的结果后，重新连接 MCP 服务。
 
-### 用法
+### 2. 启动任务
 
-向现有的 `session` 工具明确传入 `fastwait: true`。适用于运行期间有其他工作可做、允许继续执行的命令。
-
-```json
-{"action":"start","cmd":"python -m unittest discover -s tests","cwd":"D:/project","fastwait":true}
-```
-
-收到 `still running` 后用原会话编号取结果。不要再次启动同一命令。
+给 fastsh 的 `session` 工具传入 `fastwait: true`。
 
 ```json
-{"action":"read","id":"s1","fastwait":true}
+{
+  "action": "start",
+  "cmd": "python -m unittest discover -s tests",
+  "cwd": "D:/project",
+  "fastwait": true
+}
 ```
 
-- 默认用 `wait_for="@exit"` 等待至多 10 秒。同一服务进程内按工作目录和命令类别分组。过去 7 天最近 3 次达到完整预算后仍在运行，就对下一次使用 1 秒的等待预算。输出里保留原生会话编号、进度和退出状态。
-- 早返回的会话不直接当作长命令学习。连续 3 次提前返回后重新按正常预算采样。如果在正常预算内从同一会话读到已退出，会降低继续提前返回的倾向。历史仅在内存中保存，进程关闭后清空。
-- 配合 `fastwait` 的 `read` 最多等 30 秒。运行时间更长可继续读取，停止时用原生 `kill`。等待上限只决定响应何时返回，**不会自动停止进程**。需要强制运行期限时，继续使用带 `timeout_ms` 的原生 `run`。
-- 没有打开 `fastwait` 时按原样传递。手动给出 `timeout_ms`、`wait_for` 或 `wait_ms` 优先。交互式 REPL 和开发服务器应自行设定就绪条件。包装器不自动重试、不发起额外轮询，不提供新权限。fastsh 本身的日志、网络、工作区及权限行为仍适用。
+如果任务在等待期内结束，这次调用直接返回输出和退出状态。如果返回 `still running`，进程继续运行。用响应中的会话编号替换下面的 `s1`。
 
-## 如何解释数据
+```json
+{"action": "read", "id": "s1", "fastwait": true}
+```
 
-- **Codex**　调用跨度减去 `durationMs`。仅当时间窗内能唯一配对审核起止事件时才单独统计。日志轮转后可能没有匹配。时间关联不足以把全部差值归给审批。
-- **FastWait 回放**　只选择 Antigravity 中与 `--base-ms` 匹配的原生命令。每次预测只用同一会话库、同类、已达到可观察时点的历史样本。命中率分母是触发建议的次数。提前返回上限不计模型推理、额外取结果和命令依赖。回放以历史实际时长为标签，在线包装器只能看到已返回的响应，分组和再采样方式不同。线上效果需独立测量。
-- **搜索**　按前一模型步骤分组，保留每次就绪时间和实测运行时长，模拟两路和三路并发。模型间的依赖、服务限流及费用不在模拟内。
-- **边界**　会话库中相同时间戳和调用摘要的快照会去重。时间分位数使用最近秩法。多个调用可能重叠，累计跨度不能直接折算成节省工时。
+### 3. 调整等待时间
 
-## 验证与打包
+| 参数 | 默认值 | 用途 |
+| --- | ---: | --- |
+| `--base-ms` | 10000 | 启动任务时的常规等待时间 |
+| `--early-ms` | 1000 | 预测为长任务时的等待时间 |
+| `--read-ms` | 30000 | 读取结果时等待进程退出的最长时间 |
 
-在解压后的项目根目录执行。前一个测试只用临时数据。后两个集成测试要有 fastsh 和 PATH 中的 Python，会在临时目录发起真实的 echo、短时等待和结束会话操作。
+FastWait 在同一服务进程里按工作目录和命令类别分组。过去七天内最近三次完整等待都超出预算时，下一次使用短等待。连续三次短等待后，恢复一次常规等待来校准预测。
+
+显式设置的 `wait_ms`、`wait_for` 或 `timeout_ms` 优先。等待时间决定何时返回给 Agent，结束进程用 `session` 的 `kill` 操作。
+
+## 复现实测
+
+在 Windows x64、Python 3.14 和 fastsh 2.0.3 上，集成测试连续启动四个各等待 10.7 秒的进程。四次都通过原会话取回结果，第四次把控制权交还给 Agent 的时间提前了约 9 秒。
+
+| 会话启动 | 第 1 次 | 第 2 次 | 第 3 次 | 第 4 次 |
+| --- | ---: | ---: | ---: | ---: |
+| 前台等待 | 10.039 s | 10.035 s | 10.029 s | **1.028 s** |
+
+在源码目录运行以下命令。集成测试需要安装 fastsh，且 `python` 在 PATH 中。
 
 ```console
 python -m unittest discover -s tests
-python tests/live_fastsh.py
 python tests/live_fastsh.py --real
 python bundle.py
 python tests/live_fastsh.py --archive dist/fasttrace.pyz
 ```
 
-`bundle.py` 按文件清单生成 `dist/fasttrace.pyz` 和 `dist/fasttrace-source.zip`，不打包任何本地记录、报告或 fastsh 可执行文件。
+`bundle.py` 生成单文件程序 `dist/fasttrace.pyz` 和源码包 `dist/fasttrace-source.zip`。
+
+<details>
+<summary>报告如何计算回放和并发模拟</summary>
+
+- **FastWait 回放**按时间顺序处理 Antigravity 的 `run_command`，只选取等待设置与 `--base-ms` 一致的样本。同一会话库内按命令类别分组，每次只利用当时可观察的历史。命中率等于实际超过常规预算的次数除以建议提前返回的次数。
+- **搜索模拟**按发出查询的模型步骤分组，保留各请求的就绪时间、先后次序和实测运行时长，有空闲位置时发出下一条查询。服务限流和网络争用会影响实际效果。
+- **时间统计**按最近秩法计算中位数和 P95。多条命令可能重叠，评估端到端收益时还要看下一步工作是否依赖当前结果。
+
+</details>
